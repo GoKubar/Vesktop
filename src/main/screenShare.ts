@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import { execFile } from "child_process";
 import { release } from "os";
+import { promisify } from "util";
 
 import { desktopCapturer, session, Streams } from "electron";
 import type { StreamPick } from "renderer/components/ScreenSharePicker";
@@ -31,6 +33,43 @@ function getSystemAudioDevice() {
 }
 
 const systemAudioDevice = getSystemAudioDevice();
+
+const execFileAsync = promisify(execFile);
+
+const GET_WINDOW_APP_JXA = `
+ObjC.import("AppKit");
+ObjC.import("CoreGraphics");
+function run([windowId]) {
+    const windows = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionIncludingWindow, Number(windowId))));
+    const pid = windows.find(w => w.kCGWindowNumber === Number(windowId)).kCGWindowOwnerPID;
+    const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+    return JSON.stringify({ pid, bundleId: ObjC.unwrap(app.bundleIdentifier) });
+}`;
+
+async function getMacAppAudioDevice(sourceId: string) {
+    const windowId = /^window:(\d+):/.exec(sourceId)?.[1];
+    if (process.platform !== "darwin" || !windowId) return null;
+
+    try {
+        const { stdout } = await execFileAsync(
+            "/usr/bin/osascript",
+            ["-l", "JavaScript", "-e", GET_WINDOW_APP_JXA, windowId],
+            { timeout: 2000 }
+        );
+        const { pid, bundleId } = JSON.parse(stdout) as { pid: number; bundleId?: string };
+
+        if (!bundleId || pid === process.pid) return null;
+
+        // Hard-coding each insubordinate application feels cringe but I imagine every other Mac user would use Safari,
+        // so for this one in particular, we'll add this exception:
+        if (bundleId.startsWith("com.apple.Safari")) return "applicationLoopback:com.apple.WebKit.GPU";
+
+        return `applicationLoopback:${bundleId}:${pid}`;
+    } catch (e) {
+        console.error("Failed to find the app that owns the shared window, sharing system audio instead", e);
+        return null;
+    }
+}
 
 // Sources shown in the currently open picker. Only serve thumbnails for these,
 // otherwise the renderer could silently take screenshots of any window or screen
@@ -116,7 +155,7 @@ export function registerScreenShareHandler() {
         };
         if (choice.audio && systemAudioDevice) {
             // @ts-expect-error loopbackWithoutChrome is real but not documented
-            streams.audio = systemAudioDevice;
+            streams.audio = (await getMacAppAudioDevice(source.id)) ?? systemAudioDevice;
         }
 
         callback(streams);

@@ -328,6 +328,12 @@ function OptionRadio<Settings extends object, Key extends keyof Settings>(props:
     );
 }
 
+function getMacAudioDescription({ id }: Source) {
+    return id.startsWith("window:")
+        ? "Shares this app's sound. Some apps may share more, or stay silent."
+        : "Shares the sound of all apps except Vesktop.";
+}
+
 function StreamSettingsUi({
     source,
     settings,
@@ -425,11 +431,7 @@ function StreamSettingsUi({
                         {VesktopNative.capturer.supportsSystemAudio() && (
                             <FormSwitch
                                 title="Stream With Audio"
-                                description={
-                                    isMac
-                                        ? "Shares the sound of all apps except Vesktop, even if you only stream one window."
-                                        : undefined
-                                }
+                                description={isMac ? getMacAudioDescription(source) : undefined}
                                 hideBorder
                                 value={settings.audio}
                                 onChange={checked => setSettings(s => ({ ...s, audio: checked }))}
